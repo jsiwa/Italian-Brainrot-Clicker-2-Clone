@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Italian Brainrot Clicker 2 Clone</title>
+    <!-- 引入 Tailwind CSS 以实现现代化设计 -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 引入 Matter.js 物理引擎 -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/matter-js/0.19.0/matter.min.js"></script>
+    <style>
+        /* 自定义字体和一些基础样式 */
+        body {
+            font-family: 'Inter', sans-serif;
+            touch-action: none; /* 防止在移动设备上滚动页面 */
+        }
+        /* 确保 canvas 能够响应式地缩放 */
+        canvas {
+            display: block;
+            width: 100%;
+            height: 100%;
+        }
+        /* 当游戏结束时，为容器添加模糊效果 */
+        .game-over-filter {
+            filter: blur(5px);
+            transition: filter 0.3s ease-in-out;
+        }
+        /* 消除模式下的光标样式 */
+        .eliminate-mode {
+            cursor: crosshair;
+        }
+        /* 按钮禁用时的样式 */
+        button:disabled {
+            opacity: 0.5;
+            cursor: not-allowed;
+        }
+    </style>
+    <!-- 引入谷歌字体 Inter -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;700;900&display=swap" rel="stylesheet">
+</head>
+<body class="bg-gray-900 text-white flex flex-col items-center justify-center min-h-screen p-4 overflow-hidden">
+
+    <div id="game-container" class="relative w-full max-w-lg aspect-[9/16] bg-gray-800 rounded-2xl shadow-2xl overflow-hidden border-4 border-gray-700">
+        <!-- 游戏的主要 UI 元素 -->
+        <div id="ui-overlay" class="absolute inset-0 p-4 z-10 flex flex-col justify-between pointer-events-none">
+            <!-- 顶部UI：分数和下一个物品 -->
+            <div class="flex justify-between items-start">
+                <div class="bg-gray-900 bg-opacity-50 rounded-lg px-4 py-2 pointer-events-auto">
+                    <p class="text-base text-gray-400">分数</p>
+                    <p id="score" class="text-3xl font-bold">0</p>
+                </div>
+                <div class="flex flex-col items-center bg-gray-900 bg-opacity-50 rounded-lg p-2 pointer-events-auto">
+                    <p class="text-base text-gray-400 mb-1">下一个</p>
+                    <div id="next-item-preview" class="w-16 h-16 bg-center bg-no-repeat bg-contain"></div>
+                </div>
+            </div>
+             <!-- 游戏结束线 -->
+            <div id="game-over-line" class="absolute left-0 right-0 h-1 bg-red-500 bg-opacity-50" style="top: 15%;"></div>
+            
+            <!-- 底部UI：特殊能力按钮 -->
+            <div class="flex justify-center gap-4 pointer-events-auto">
+                <button id="shake-button" class="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded-lg shadow-md transition-transform transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-green-500">
+                    晃动 (3)
+                </button>
+                <button id="eliminate-button" class="bg-purple-600 hover:bg-purple-700 text-white font-bold py-2 px-4 rounded-lg shadow-md transition-transform transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-purple-500">
+                    消除 (5)
+                </button>
+            </div>
+        </div>
+
+
+        <!-- Matter.js 将在此处渲染 canvas -->
+        <div id="canvas-container" class="absolute inset-0"></div>
+
+        <!-- 游戏结束时的模态框 -->
+        <div id="game-over-modal" class="absolute inset-0 z-20 bg-black bg-opacity-70 flex-col justify-center items-center text-center p-8 hidden">
+            <h2 class="text-6xl font-black text-red-500 mb-2">游戏结束</h2>
+            <p class="text-xl mb-1">你的最终分数是:</p>
+            <p id="final-score" class="text-5xl font-bold mb-8">0</p>
+            <button id="restart-button" class="bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 px-8 rounded-lg text-2xl shadow-lg transition-transform transform hover:scale-105 focus:outline-none focus:ring-4 focus:ring-indigo-500">
+                重新开始
+            </button>
+        </div>
+    </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            // ---!!! 用户可在此处轻松更换颜色 !!!---
+            // 按照从最小到最大的顺序排列颜色代码。
+            const ITEM_PROPERTIES = [
+                { color: '#e63946' }, // Level 0
+                { color: '#f1faee' }, // Level 1
+                { color: '#a8dadc' }, // Level 2
+                { color: '#457b9d' }, // Level 3
+                { color: '#1d3557' }, // Level 4
+                { color: '#ffb703' }, // Level 5
+                { color: '#fb8500' }, // Level 6
+                { color: '#8ecae6' }, // Level 7
+                { color: '#219ebc' }, // Level 8
+                { color: '#023047' }, // Level 9
+                { color: '#e63946' }  // Level 10 (最终)
+            ];
+
+            // ---!!! 游戏难度调节参数 !!!---
+            // 这个数值决定了随机出现的圆圈的最大等级范围。
+            // 推荐值: 4 (简单), 5 (中等), 6 (困难)
+            // 数值越大，越容易出现大圆圈，难度越高。
+            const DIFFICULTY_LEVEL = 7;
+
+            // 游戏核心变量
+            const { Engine, Render, Runner, World, Bodies, Common, Composite, Events, Body, Sleeping, Query } = Matter;
+            const gameContainer = document.getElementById('game-container');
+            const canvasContainer = document.getElementById('canvas-container');
+            const scoreElement = document.getElementById('score');
+            const finalScoreElement = document.getElementById('final-score');
+            const gameOverModal = document.getElementById('game-over-modal');
+            const restartButton = document.getElementById('restart-button');
+            const nextItemPreview = document.getElementById('next-item-preview');
+            const shakeButton = document.getElementById('shake-button');
+            const eliminateButton = document.getElementById('eliminate-button');
+            
+            let engine, render, runner;
+            let world;
+            let currentItem = null;
+            let score = 0;
+            let disableAction = false;
+            let gameOver = false;
+            let mergeEffects = []; // 存储合并特效
+            let mergesToProcess = []; // 新增：存储待处理的合并事件
+
+            // 新增：特殊能力变量
+            let shakeCount = 3;
+            let eliminateCount = 5;
+            let isEliminating = false;
+
+            // 基础半径，所有物品大小都基于此
+            const BASE_RADIUS = gameContainer.clientWidth * 0.09;
+
+            // 初始化游戏
+            function init() {
+                // 重置状态
+                score = 0;
+                disableAction = false;
+                gameOver = false;
+                isEliminating = false;
+                gameContainer.classList.remove('eliminate-mode');
+                updateScore(0);
+                gameOverModal.classList.add('hidden');
+                gameOverModal.classList.remove('flex');
+                document.getElementById('ui-overlay').classList.remove('game-over-filter');
+                mergeEffects = [];
+                mergesToProcess = [];
+
+                // 重置能力
+                shakeCount = 3;
+                eliminateCount = 5;
+                updateAbilityButtons();
+
+                // 创建物理引擎
+                engine = Engine.create({
+                    gravity: { y: 0.9 },
+                    constraintIterations: 8, // 提高迭代次数以增加稳定性
+                    positionIterations: 16,
+                    velocityIterations: 16,
+                });
+                world = engine.world;
+                
+                // 清理旧的 canvas
+                canvasContainer.innerHTML = '';
+
+                // 创建渲染器
+                render = Render.create({
+                    element: canvasContainer,
+                    engine: engine,
+                    options: {
+                        width: gameContainer.clientWidth,
+                        height: gameContainer.clientHeight,
+                        wireframes: false,
+                        background: 'transparent'
+                    }
+                });
+
+                // 创建运行器
+                runner = Runner.create();
+
+                // 启动渲染和物理模拟
+                Render.run(render);
+                Runner.run(runner, engine);
+
+                // 添加边界墙
+                const wallOptions = { isStatic: true, render: { fillStyle: '#4a5568' } };
+                const invisibleWallOptions = { isStatic: true, render: { visible: false } };
+                const wallThickness = 20;
+                Composite.add(world, [
+                    Bodies.rectangle(gameContainer.clientWidth / 2, gameContainer.clientHeight + wallThickness / 2, gameContainer.clientWidth, wallThickness, wallOptions), // 地板
+                    Bodies.rectangle(-wallThickness / 2, gameContainer.clientHeight / 2, wallThickness, gameContainer.clientHeight, wallOptions), // 左墙
+                    Bodies.rectangle(gameContainer.clientWidth + wallThickness / 2, gameContainer.clientHeight / 2, wallThickness, gameContainer.clientHeight, wallOptions), // 右墙
+                    Bodies.rectangle(gameContainer.clientWidth / 2, -wallThickness / 2, gameContainer.clientWidth, wallThickness, invisibleWallOptions) // 天花板
+                ]);
+                
+                // 选择第一个物品
+                chooseNextItem();
+                addCurrentItem();
+                
+                // 添加事件监听器
+                setupEventListeners();
+            }
+
+            // 获取物品半径
+            function getItemRadius(level) {
+                return BASE_RADIUS * (1 + level * 0.2);
+            }
+
+            // 添加当前可控制的物品
+            function addCurrentItem() {
+                if (gameOver) return;
+                const level = currentItem.level;
+                const radius = getItemRadius(level);
+                const newItem = Bodies.circle(gameContainer.clientWidth / 2, 50, radius, {
+                    isSleeping: true,
+                    label: `item_${level}`,
+                    friction: 0.3,
+                    restitution: 0.4,
+                    density: 0.0005 + level * 0.0001,
+                    render: {
+                        fillStyle: currentItem.color
+                    }
+                });
+
+                currentItem.body = newItem;
+                Composite.add(world, newItem);
+            }
+
+            // 选择下一个物品
+            function chooseNextItem() {
+                const level = Math.floor(Math.random() * DIFFICULTY_LEVEL);
+                const color = ITEM_PROPERTIES[level].color;
+                currentItem = { level, color, body: null };
+                nextItemPreview.style.backgroundImage = 'none';
+                nextItemPreview.style.backgroundColor = color;
+                nextItemPreview.style.borderRadius = '50%';
+            }
+
+            // 更新分数
+            function updateScore(points) {
+                score += points;
+                scoreElement.textContent = score;
+            }
+
+            // 设置事件监听器
+            function setupEventListeners() {
+                const handleMove = (x) => {
+                     if (disableAction || !currentItem.body || !currentItem.body.isSleeping || isEliminating) return;
+                     const radius = getItemRadius(currentItem.level);
+                     const newX = Common.clamp(x, radius, gameContainer.clientWidth - radius);
+                     Body.setPosition(currentItem.body, { x: newX, y: currentItem.body.position.y });
+                }
+
+                const handleDrop = () => {
+                    if (disableAction || !currentItem.body || !currentItem.body.isSleeping || isEliminating) return;
+                    
+                    Sleeping.set(currentItem.body, false);
+                    disableAction = true;
+
+                    setTimeout(() => {
+                        if (gameOver) return;
+                        chooseNextItem();
+                        addCurrentItem();
+                        disableAction = false;
+                    }, 700);
+                }
+
+                const handleInteraction = (e) => {
+                    if (e.target.closest('button')) {
+                        return;
+                    }
+
+                    if (isEliminating) {
+                        const event = e.touches ? e.changedTouches[0] : e;
+                        handleEliminate(event.clientX, event.clientY);
+                    } else {
+                        handleDrop();
+                    }
+                }
+                
+                gameContainer.addEventListener('mousemove', (e) => handleMove(e.offsetX));
+                gameContainer.addEventListener('touchmove', (e) => {
+                    e.preventDefault();
+                    const rect = e.target.getBoundingClientRect();
+                    const touch = e.touches[0];
+                    handleMove(touch.clientX - rect.left);
+                }, { passive: false });
+
+                gameContainer.addEventListener('click', handleInteraction);
+                gameContainer.addEventListener('touchend', handleInteraction);
+                
+                restartButton.addEventListener('click', init);
+                
+                shakeButton.addEventListener('click', handleShake);
+                eliminateButton.addEventListener('click', toggleEliminateMode);
+
+                Events.on(engine, 'collisionStart', handleCollision);
+                Events.on(engine, 'afterUpdate', () => {
+                    checkGameOver();
+                    processMerges(); // 在物理更新后处理合并
+                });
+                Events.on(render, 'afterRender', drawMergeEffects);
+            }
+
+            // 更新能力按钮的显示
+            function updateAbilityButtons() {
+                shakeButton.textContent = `晃动 (${shakeCount})`;
+                shakeButton.disabled = shakeCount <= 0 || gameOver;
+                eliminateButton.textContent = `消除 (${eliminateCount})`;
+                eliminateButton.disabled = eliminateCount <= 0 || gameOver;
+                
+                if (isEliminating) {
+                    eliminateButton.classList.add('ring-4', 'ring-purple-400');
+                    gameContainer.classList.add('eliminate-mode');
+                } else {
+                    eliminateButton.classList.remove('ring-4', 'ring-purple-400');
+                    gameContainer.classList.remove('eliminate-mode');
+                }
+            }
+
+            // 切换消除模式
+            function toggleEliminateMode() {
+                if (eliminateCount > 0 && !gameOver) {
+                    isEliminating = !isEliminating;
+                    updateAbilityButtons();
+                }
+            }
+
+            // 处理晃动能力
+            function handleShake() {
+                if (shakeCount <= 0 || gameOver) return;
+                shakeCount--;
+                updateAbilityButtons();
+
+                const allBodies = Composite.allBodies(world);
+                allBodies.forEach(body => {
+                    if (!body.isStatic && body.label.startsWith('item_')) {
+                        const forceMagnitude = 0.35 * body.mass; 
+                        Body.applyForce(body, body.position, {
+                            x: (Math.random() - 0.5) * 4 * forceMagnitude,
+                            y: (Math.random() - 0.5) * 0.5 * forceMagnitude
+                        });
+                    }
+                });
+            }
+
+            // 处理消除能力
+            function handleEliminate(clientX, clientY) {
+                if (eliminateCount <= 0 || gameOver) return;
+
+                const rect = canvasContainer.getBoundingClientRect();
+                const clickPosition = { x: clientX - rect.left, y: clientY - rect.top };
+                
+                const allBodies = Composite.allBodies(world);
+                const bodiesAtPoint = Query.point(allBodies, clickPosition);
+
+                const targetBody = bodiesAtPoint.find(body => body.label.startsWith('item_') && body !== currentItem.body);
+
+                if (targetBody) {
+                    World.remove(world, targetBody);
+                    eliminateCount--;
+                    isEliminating = false;
+                    updateAbilityButtons();
+                }
+            }
+            
+            // 核心逻辑重构：碰撞处理
+            function handleCollision(event) {
+                for (const pair of event.pairs) {
+                    const { bodyA, bodyB } = pair;
+                    if (bodyA.label === bodyB.label && bodyA.label.startsWith('item_')) {
+                        const level = parseInt(bodyA.label.substring(5));
+                        if (level < ITEM_PROPERTIES.length - 1) {
+                             // 不再直接操作，而是将配对添加到待处理列表
+                            mergesToProcess.push([bodyA, bodyB]);
+                        }
+                    }
+                }
+            }
+
+            // 核心逻辑重构：在物理更新后执行合并
+            function processMerges() {
+                if (mergesToProcess.length === 0) return;
+
+                const bodiesConsumed = new Set();
+                mergesToProcess.sort((a, b) => Math.min(a[0].id, a[1].id) - Math.min(b[0].id, b[1].id));
+
+                for (const pair of mergesToProcess) {
+                    const [bodyA, bodyB] = pair;
+
+                    if (bodiesConsumed.has(bodyA) || bodiesConsumed.has(bodyB)) {
+                        continue;
+                    }
+                    
+                    if (!Composite.get(world, bodyA.id, 'body') || !Composite.get(world, bodyB.id, 'body')) {
+                        continue;
+                    }
+
+                    const level = parseInt(bodyA.label.substring(5));
+                    
+                    bodiesConsumed.add(bodyA);
+                    bodiesConsumed.add(bodyB);
+
+                    World.remove(world, [bodyA, bodyB]);
+
+                    const newLevel = level + 1;
+                    const newRadius = getItemRadius(newLevel);
+                    const newColor = ITEM_PROPERTIES[newLevel].color;
+                    const midPoint = {
+                        x: (bodyA.position.x + bodyB.position.x) / 2,
+                        y: (bodyA.position.y + bodyB.position.y) / 2
+                    };
+
+                    const newItem = Bodies.circle(midPoint.x, midPoint.y, newRadius, {
+                        label: `item_${newLevel}`,
+                        friction: 0.3,
+                        restitution: 0.4,
+                        density: 0.0005 + newLevel * 0.0001,
+                        render: { fillStyle: newColor }
+                    });
+                    
+                    Composite.add(world, newItem);
+                    
+                    mergeEffects.push({ x: midPoint.x, y: midPoint.y, radius: newRadius, life: 20 });
+                    Body.applyForce(newItem, newItem.position, { x: 0, y: -0.001 * newRadius });
+
+                    const shockwaveRadius = newRadius * 6;
+                    const shockwaveStrength = 0.00001 * newRadius * newRadius;
+                    Composite.allBodies(world).forEach(body => {
+                        if (body === newItem || body.isStatic) return;
+                        const vector = { x: body.position.x - newItem.position.x, y: body.position.y - newItem.position.y };
+                        const distance = Math.sqrt(vector.x * vector.x + vector.y * vector.y);
+                        if (distance < shockwaveRadius && distance > 0) {
+                            const forceMagnitude = shockwaveStrength / (distance * 0.5 + 1);
+                            const force = { x: (vector.x / distance) * forceMagnitude, y: (vector.y / distance) * forceMagnitude };
+                            Body.applyForce(body, body.position, force);
+                        }
+                    });
+
+                    updateScore((level + 1) * 5);
+                }
+
+                mergesToProcess = [];
+            }
+
+
+            // 绘制合并时的特效
+            function drawMergeEffects() {
+                const context = render.context;
+                context.save();
+                for (let i = mergeEffects.length - 1; i >= 0; i--) {
+                    const effect = mergeEffects[i];
+                    
+                    context.beginPath();
+                    context.arc(effect.x, effect.y, effect.radius, 0, 2 * Math.PI);
+                    context.strokeStyle = `rgba(255, 255, 255, ${effect.life / 20})`;
+                    context.lineWidth = 3;
+                    context.stroke();
+
+                    effect.radius += 1.5;
+                    effect.life -= 1;
+
+                    if (effect.life <= 0) {
+                        mergeEffects.splice(i, 1);
+                    }
+                }
+                context.restore();
+            }
+            
+            // 检查游戏结束
+            function checkGameOver() {
+                if (gameOver) return;
+                const gameOverLineY = gameContainer.clientHeight * 0.15;
+                const bodies = Composite.allBodies(world);
+                const timeThreshold = 120;
+
+                for (const body of bodies) {
+                    if (body.isStatic || !body.label.startsWith('item_')) {
+                        continue;
+                    }
+
+                    if (currentItem && body === currentItem.body) {
+                        body.timeAboveLine = 0;
+                        continue;
+                    }
+                    
+                    if (body.position.y < gameOverLineY + getItemRadius(parseInt(body.label.substring(5))) && body.speed < 0.5) {
+                        body.timeAboveLine = (body.timeAboveLine || 0) + 1;
+                    } else {
+                        body.timeAboveLine = 0;
+                    }
+                    
+                    if (body.timeAboveLine > timeThreshold) {
+                         triggerGameOver();
+                         return;
+                    }
+                }
+            }
+
+            function triggerGameOver() {
+                if (gameOver) return;
+                gameOver = true;
+                disableAction = true;
+                isEliminating = false;
+                
+                finalScoreElement.textContent = score;
+                gameOverModal.classList.remove('hidden');
+                gameOverModal.classList.add('flex');
+                document.getElementById('ui-overlay').classList.add('game-over-filter');
+                updateAbilityButtons();
+
+                Runner.stop(runner);
+                Render.stop(render);
+            }
+            
+            // 初始启动
+            init();
+
+            // 窗口大小变化时重新初始化
+            window.addEventListener('resize', () => {
+                if (runner && render) {
+                    Runner.stop(runner);
+                    Render.stop(render);
+                }
+                init();
+            });
+        });
+    </script>
+</body>
+</html>
+
